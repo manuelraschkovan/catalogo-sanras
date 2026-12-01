@@ -2938,6 +2938,15 @@ function PanelAdmin() {
   const [limRev, setLimRev] = useState('');
   const [msgLimite, setMsgLimite] = useState('');
 
+  // Vendedores (V1)
+  const [vendedores, setVendedores] = useState([]);
+  const [vendForm, setVendForm] = useState({ id: null, usuario: '', password: '', nombre: '', codigoOperador: '', activo: true });
+  const [msgVend, setMsgVend] = useState('');
+  const [carteraDe, setCarteraDe] = useState(null);     // id del vendedor cuya cartera se está viendo
+  const [cartera, setCartera] = useState([]);
+  const [codClienteNuevo, setCodClienteNuevo] = useState('');
+  const [msgCartera, setMsgCartera] = useState('');
+
   async function entrar() {
     setErrorClave(''); setVerificando(true);
     try {
@@ -2946,10 +2955,106 @@ function PanelAdmin() {
         body: JSON.stringify({ clave })
       });
       const data = await r.json();
-      if (data.ok) { setEntrado(true); cargarExcepciones(); cargarLimites(); }
+      if (data.ok) { setEntrado(true); cargarExcepciones(); cargarLimites(); cargarVendedores(); }
       else setErrorClave(data.motivo || 'Clave incorrecta.');
     } catch (e) { setErrorClave('No se pudo conectar.'); }
     finally { setVerificando(false); }
+  }
+
+  // --- Vendedores (V1) ---
+  async function cargarVendedores() {
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/admin/vendedores`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clave })
+      });
+      const data = await r.json();
+      if (data.ok) setVendedores(data.vendedores || []);
+    } catch (e) {}
+  }
+
+  function editarVendedor(v) {
+    setVendForm({ id: v.id, usuario: v.usuario, password: '', nombre: v.nombre, codigoOperador: v.codigoOperador || '', activo: v.activo });
+    setMsgVend('');
+  }
+  function nuevoVendedor() {
+    setVendForm({ id: null, usuario: '', password: '', nombre: '', codigoOperador: '', activo: true });
+    setMsgVend('');
+  }
+
+  async function guardarVendedor() {
+    setMsgVend('');
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/admin/vendedores/guardar`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clave, ...vendForm })
+      });
+      const data = await r.json();
+      if (data.ok) { setMsgVend('Vendedor guardado.'); nuevoVendedor(); cargarVendedores(); }
+      else setMsgVend(data.motivo || 'No se pudo guardar.');
+    } catch (e) { setMsgVend('No se pudo conectar.'); }
+  }
+
+  async function borrarVendedor(id) {
+    if (!window.confirm('¿Borrar este vendedor y su cartera? No se puede deshacer.')) return;
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/admin/vendedores/borrar`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clave, id })
+      });
+      const data = await r.json();
+      if (data.ok) { if (carteraDe === id) { setCarteraDe(null); setCartera([]); } cargarVendedores(); }
+    } catch (e) {}
+  }
+
+  async function verCartera(id) {
+    if (carteraDe === id) { setCarteraDe(null); setCartera([]); return; }
+    setCarteraDe(id); setMsgCartera(''); setCodClienteNuevo('');
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/admin/vendedores/cartera`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clave, id })
+      });
+      const data = await r.json();
+      if (data.ok) setCartera(data.clientes || []);
+    } catch (e) {}
+  }
+
+  async function asignarCliente() {
+    setMsgCartera('');
+    const cod = codClienteNuevo.trim();
+    if (!cod) { setMsgCartera('Ingresá un código de cliente.'); return; }
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/admin/vendedores/asignar-cliente`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clave, id: carteraDe, codigoCliente: cod })
+      });
+      const data = await r.json();
+      if (data.ok) { setMsgCartera(`Agregado: ${data.cliente.nombre} (lista ${data.cliente.lista}).`); setCodClienteNuevo(''); verCarteraRefrescar(carteraDe); }
+      else setMsgCartera(data.motivo || 'No se pudo asignar.');
+    } catch (e) { setMsgCartera('No se pudo conectar.'); }
+  }
+
+  async function verCarteraRefrescar(id) {
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/admin/vendedores/cartera`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clave, id })
+      });
+      const data = await r.json();
+      if (data.ok) setCartera(data.clientes || []);
+    } catch (e) {}
+  }
+
+  async function quitarCliente(cod) {
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/admin/vendedores/quitar-cliente`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clave, id: carteraDe, codigoCliente: cod })
+      });
+      const data = await r.json();
+      if (data.ok) verCarteraRefrescar(carteraDe);
+    } catch (e) {}
   }
 
   async function cargarLimites() {
@@ -3183,6 +3288,108 @@ function PanelAdmin() {
                     <span className="text-gray-600">{e.limite} por día</span>
                     {e.nota && <span className="text-xs text-gray-400">· {e.nota}</span>}
                     <button onClick={() => { setCodRev(e.codigo); setLimRev(String(e.limite)); }} className="ml-auto text-blue-600 hover:underline">editar</button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* ===== VENDEDORES (V1) ===== */}
+          <div className="bg-white rounded-xl shadow p-4 mt-4">
+            <h2 className="font-bold mb-1" style={{ color: COLORS.azulTexto }}>Vendedores</h2>
+            <p className="text-xs text-gray-500 mb-3">Cuentas de los vendedores de San-Ras. Cada uno entra con su usuario y ve solo los clientes que le asignes. El código de operador es el que tiene en Flexxus (así el pedido queda a su nombre).</p>
+
+            {msgVend && <div className="mb-3 text-sm text-gray-700 bg-gray-100 p-2 rounded">{msgVend}</div>}
+
+            {/* Formulario alta/edición */}
+            <div className="border rounded-lg p-3 mb-4">
+              <p className="text-xs font-bold text-gray-600 mb-2">{vendForm.id ? 'Editar vendedor' : 'Nuevo vendedor'}</p>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs text-gray-500 mb-1">Nombre</label>
+                  <input type="text" value={vendForm.nombre} onChange={e => setVendForm({ ...vendForm, nombre: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-gray-300" placeholder="Juan Pérez" />
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-500 mb-1">Usuario (para entrar)</label>
+                  <input type="text" value={vendForm.usuario} onChange={e => setVendForm({ ...vendForm, usuario: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-gray-300" placeholder="juan" />
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-500 mb-1">{vendForm.id ? 'Nueva contraseña (opcional)' : 'Contraseña'}</label>
+                  <input type="text" value={vendForm.password} onChange={e => setVendForm({ ...vendForm, password: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-gray-300" placeholder={vendForm.id ? 'dejar vacío = no cambia' : 'mín. 4 caracteres'} />
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-500 mb-1">Código operador (Flexxus)</label>
+                  <input type="text" value={vendForm.codigoOperador} onChange={e => setVendForm({ ...vendForm, codigoOperador: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border border-gray-300" placeholder="88888" />
+                </div>
+              </div>
+              {vendForm.id && (
+                <label className="flex items-center gap-2 mt-2 text-sm text-gray-700">
+                  <input type="checkbox" checked={vendForm.activo} onChange={e => setVendForm({ ...vendForm, activo: e.target.checked })} />
+                  Activo (si lo destildás, no puede entrar)
+                </label>
+              )}
+              <div className="flex gap-2 mt-3">
+                <button onClick={guardarVendedor} className="px-3 py-2 rounded-lg text-sm font-bold text-white" style={{ backgroundColor: COLORS.azul }}>
+                  {vendForm.id ? 'Guardar cambios' : 'Crear vendedor'}
+                </button>
+                {vendForm.id && (
+                  <button onClick={nuevoVendedor} className="px-3 py-2 rounded-lg text-sm font-bold border border-gray-300 text-gray-700 hover:bg-gray-50">Cancelar</button>
+                )}
+              </div>
+            </div>
+
+            {/* Lista de vendedores */}
+            {vendedores.length === 0 ? (
+              <p className="text-sm text-gray-400">Todavía no cargaste vendedores.</p>
+            ) : (
+              <div className="space-y-2">
+                {vendedores.map(v => (
+                  <div key={v.id} className="border rounded-lg">
+                    <div className="flex items-center gap-2 p-3">
+                      <div className="flex-1 min-w-0">
+                        <div className="font-bold text-gray-900">
+                          {v.nombre} {!v.activo && <span className="text-xs text-red-600 font-normal">(inactivo)</span>}
+                        </div>
+                        <div className="text-xs text-gray-500">usuario: {v.usuario} · operador: {v.codigoOperador || '—'}</div>
+                      </div>
+                      <button onClick={() => verCartera(v.id)} className="text-sm font-bold" style={{ color: COLORS.azulTexto }}>
+                        {carteraDe === v.id ? 'Ocultar clientes' : 'Clientes'}
+                      </button>
+                      <button onClick={() => editarVendedor(v)} className="text-sm text-blue-600 hover:underline">editar</button>
+                      <button onClick={() => borrarVendedor(v.id)} className="text-sm text-red-600 hover:underline">borrar</button>
+                    </div>
+
+                    {/* Cartera del vendedor */}
+                    {carteraDe === v.id && (
+                      <div className="px-3 pb-3 border-t bg-gray-50">
+                        <p className="text-xs font-bold text-gray-600 mt-2 mb-2">Clientes asignados ({cartera.length})</p>
+                        <div className="flex gap-2 mb-2">
+                          <input type="text" value={codClienteNuevo} onChange={e => setCodClienteNuevo(e.target.value)}
+                            onKeyDown={e => { if (e.key === 'Enter') asignarCliente(); }}
+                            className="flex-1 px-3 py-2 rounded-lg border border-gray-300 text-sm" placeholder="Código de cliente de Flexxus" />
+                          <button onClick={asignarCliente} className="px-3 py-2 rounded-lg text-sm font-bold text-white" style={{ backgroundColor: COLORS.azul }}>Agregar</button>
+                        </div>
+                        {msgCartera && <div className="text-xs text-gray-600 mb-2">{msgCartera}</div>}
+                        {cartera.length === 0 ? (
+                          <p className="text-xs text-gray-400">Sin clientes asignados todavía.</p>
+                        ) : (
+                          <div className="space-y-1">
+                            {cartera.map(c => (
+                              <div key={c.codigo} className="flex items-center gap-2 bg-white rounded border p-2 text-sm">
+                                <span className="font-bold">{c.codigo}</span>
+                                <span className="flex-1 truncate">{c.nombre}</span>
+                                <span className="text-xs text-gray-500">lista {c.lista}</span>
+                                <button onClick={() => quitarCliente(c.codigo)} className="text-red-600 hover:underline text-xs">quitar</button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
