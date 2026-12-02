@@ -23,6 +23,14 @@ const VERDE_REV = {
   fondo:     '#f0fdfa',   // teal 50
 };
 
+// Color del MODO VENDEDOR (naranja/ámbar, distinto del azul cliente y verde revendedor)
+const NARANJA_VEND = {
+  principal: '#ea580c',   // orange 600
+  oscuro:    '#c2410c',   // orange 700
+  claro:     '#fb923c',   // orange 400
+  fondo:     '#fff7ed',   // orange 50
+};
+
 // URL del logo desde Cloudinary
 const LOGO_URL = 'https://res.cloudinary.com/dijfepcwx/image/upload/f_auto,q_auto/LOGO_DISTRIBUIDORA_i3ljp2.jpg';
 
@@ -5232,10 +5240,416 @@ function CatalogoApp() {
 }
 
 // Wrapper: decide entre el panel de administración (dirección secreta) y el catálogo.
+// ============================================================
+//  MÓDULO VENDEDOR (V2) — login, cartera, levantar pedido con descuento
+// ============================================================
+function PanelVendedor() {
+  const C = NARANJA_VEND;
+  const fmt = (n) => '$' + Math.round(n).toLocaleString('es-AR');
+
+  // Sesión
+  const [token, setToken] = useState(() => { try { return window.localStorage.getItem('sanras_vend_token') || ''; } catch (e) { return ''; } });
+  const [vendedor, setVendedor] = useState(null);
+  const [usuario, setUsuario] = useState('');
+  const [password, setPassword] = useState('');
+  const [errorLogin, setErrorLogin] = useState('');
+  const [entrando, setEntrando] = useState(false);
+
+  // Datos
+  const [clientes, setClientes] = useState([]);
+  const [cargando, setCargando] = useState(false);
+
+  // Pedido en curso
+  const [clienteActivo, setClienteActivo] = useState(null);  // { codigo, nombre, lista }
+  const [productos, setProductos] = useState([]);
+  const [cargandoCat, setCargandoCat] = useState(false);
+  const [carrito, setCarrito] = useState({});   // codigo -> { cantidad, descuento }
+  const [busca, setBusca] = useState('');
+  const [enviando, setEnviando] = useState(false);
+  const [resultado, setResultado] = useState(null);
+  const [vista, setVista] = useState('clientes');  // 'clientes' | 'pedido' | 'estadisticas'
+  const [errorMsg, setErrorMsg] = useState('');
+
+  // Estadísticas
+  const [stats, setStats] = useState(null);
+
+  useEffect(() => { if (token) cargarSesion(); /* eslint-disable-next-line */ }, []);
+
+  async function login() {
+    setErrorLogin(''); setEntrando(true);
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/vendedor/login`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ usuario, password })
+      });
+      const data = await r.json();
+      if (data.ok) {
+        setToken(data.token); setVendedor(data.vendedor);
+        try { window.localStorage.setItem('sanras_vend_token', data.token); } catch (e) {}
+        cargarClientes(data.token);
+      } else setErrorLogin(data.motivo || 'No se pudo entrar.');
+    } catch (e) { setErrorLogin('No se pudo conectar.'); }
+    finally { setEntrando(false); }
+  }
+
+  async function cargarSesion() {
+    setCargando(true);
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/vendedor/clientes`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token })
+      });
+      const data = await r.json();
+      if (data.ok) { setVendedor(data.vendedor); setClientes(data.clientes || []); }
+      else { salir(); }  // token vencido
+    } catch (e) {}
+    finally { setCargando(false); }
+  }
+
+  async function cargarClientes(tk) {
+    setCargando(true);
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/vendedor/clientes`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: tk || token })
+      });
+      const data = await r.json();
+      if (data.ok) { setVendedor(data.vendedor); setClientes(data.clientes || []); }
+    } catch (e) {}
+    finally { setCargando(false); }
+  }
+
+  function salir() {
+    try { window.localStorage.removeItem('sanras_vend_token'); } catch (e) {}
+    setToken(''); setVendedor(null); setClientes([]); setClienteActivo(null); setVista('clientes');
+  }
+
+  async function elegirCliente(c) {
+    setClienteActivo(c); setVista('pedido'); setCarrito({}); setBusca(''); setResultado(null); setErrorMsg('');
+    setCargandoCat(true); setProductos([]);
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/vendedor/catalogo`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, codigoCliente: c.codigo })
+      });
+      const data = await r.json();
+      if (data.ok) setProductos(data.productos || []);
+      else setErrorMsg(data.motivo || 'No se pudo cargar el catálogo.');
+    } catch (e) { setErrorMsg('No se pudo conectar.'); }
+    finally { setCargandoCat(false); }
+  }
+
+  // Carrito helpers
+  const cant = (cod) => (carrito[cod] ? carrito[cod].cantidad : 0);
+  const desc = (cod) => (carrito[cod] ? carrito[cod].descuento : 0);
+  function fijarCant(cod, n) {
+    const q = Math.max(0, parseInt(n) || 0);
+    setCarrito(c => {
+      const copia = { ...c };
+      if (q === 0) delete copia[cod];
+      else copia[cod] = { cantidad: q, descuento: copia[cod] ? copia[cod].descuento : 0 };
+      return copia;
+    });
+  }
+  function fijarDesc(cod, n) {
+    let d = parseFloat(n) || 0; if (d < 0) d = 0; if (d > 100) d = 100;
+    setCarrito(c => ({ ...c, [cod]: { cantidad: c[cod] ? c[cod].cantidad : 1, descuento: d } }));
+  }
+
+  const prodDe = (cod) => productos.find(p => p.codigo === cod);
+  const precioDe = (p) => p ? (p.precio || 0) : 0;
+  const filtrados = busca.trim().length >= 2
+    ? productos.filter(p => {
+        const t = busca.toLowerCase();
+        return (p.descripcion || '').toLowerCase().includes(t)
+          || (p.descripcionOriginal || '').toLowerCase().includes(t)
+          || (p.codigo || '').toLowerCase().includes(t)
+          || (p.marca || '').toLowerCase().includes(t);
+      }).slice(0, 20)
+    : [];
+
+  const enCarrito = Object.keys(carrito).map(cod => prodDe(cod)).filter(Boolean);
+  const totalPedido = enCarrito.reduce((s, p) => s + precioDe(p) * cant(p.codigo) * (1 - desc(p.codigo) / 100), 0);
+  const totalUnidades = enCarrito.reduce((s, p) => s + cant(p.codigo), 0);
+
+  async function enviarPedido() {
+    setEnviando(true); setErrorMsg('');
+    try {
+      const items = enCarrito.map(p => ({ codigoArticulo: p.codigo, cantidad: cant(p.codigo), descuento: desc(p.codigo) }));
+      const r = await fetch(`${BACKEND_URL}/api/vendedor/pedido`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, codigoCliente: clienteActivo.codigo, items })
+      });
+      const data = await r.json();
+      if (data.ok) setResultado(data);
+      else setErrorMsg(data.motivo || 'No se pudo enviar el pedido.');
+    } catch (e) { setErrorMsg('No se pudo conectar.'); }
+    finally { setEnviando(false); }
+  }
+
+  async function cargarEstadisticas() {
+    setVista('estadisticas'); setStats(null);
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/vendedor/estadisticas`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token })
+      });
+      const data = await r.json();
+      if (data.ok) setStats(data.estadisticas);
+    } catch (e) {}
+  }
+
+  // --- LOGIN ---
+  if (!token || !vendedor) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4" style={{ backgroundColor: C.fondo }}>
+        <div className="bg-white rounded-2xl shadow-lg max-w-sm w-full p-6">
+          <div className="text-center mb-5">
+            <div className="w-14 h-14 rounded-full mx-auto flex items-center justify-center mb-2" style={{ backgroundColor: C.principal }}>
+              <Users className="w-7 h-7 text-white" />
+            </div>
+            <h1 className="text-xl font-black" style={{ color: C.oscuro }}>Acceso Vendedores</h1>
+            <p className="text-sm text-gray-500">Distribuidora San-Ras</p>
+          </div>
+          {errorLogin && <div className="mb-3 text-sm text-red-600 bg-red-50 p-2 rounded">{errorLogin}</div>}
+          <input value={usuario} onChange={e => setUsuario(e.target.value)} placeholder="Usuario"
+            className="w-full px-4 py-3 rounded-lg border border-gray-300 mb-2" autoFocus />
+          <input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="Contraseña"
+            onKeyDown={e => { if (e.key === 'Enter') login(); }}
+            className="w-full px-4 py-3 rounded-lg border border-gray-300 mb-3" />
+          <button onClick={login} disabled={entrando}
+            className="w-full py-3 rounded-lg font-bold text-white" style={{ backgroundColor: C.principal }}>
+            {entrando ? 'Entrando…' : 'Entrar'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // --- PANTALLA DE ÉXITO ---
+  if (resultado) {
+    return (
+      <div className="min-h-screen p-6 text-center" style={{ backgroundColor: C.fondo }}>
+        <div className="max-w-sm mx-auto pt-10">
+          <div className="w-16 h-16 rounded-full mx-auto flex items-center justify-center mb-4" style={{ backgroundColor: C.principal }}>
+            <Check className="w-9 h-9 text-white" />
+          </div>
+          <h2 className="text-xl font-black mb-1" style={{ color: C.oscuro }}>¡Pedido cargado!</h2>
+          <p className="text-gray-600 text-sm mb-4">Se cargó el pedido de {clienteActivo.nombre}.</p>
+          <div className="bg-white rounded-xl p-4 border text-left space-y-1 mb-5">
+            {resultado.numeroPedido && <div className="flex justify-between text-sm"><span className="text-gray-500">Nº de pedido</span><strong>{resultado.numeroPedido}</strong></div>}
+            <div className="flex justify-between text-sm"><span className="text-gray-500">Artículos</span><strong>{resultado.totalItems}</strong></div>
+            <div className="flex justify-between text-sm"><span className="text-gray-500">Total</span><strong>{fmt(resultado.total)}</strong></div>
+          </div>
+          <div className="space-y-2">
+            <button onClick={() => { setResultado(null); setClienteActivo(null); setVista('clientes'); }}
+              className="w-full py-3 rounded-lg font-bold text-white" style={{ backgroundColor: C.principal }}>Hacer otro pedido</button>
+            <button onClick={cargarEstadisticas} className="w-full py-2 rounded-lg font-bold border" style={{ borderColor: C.claro, color: C.oscuro }}>Ver mis estadísticas</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // --- HEADER común ---
+  const Header = (
+    <header className="sticky top-0 z-30 shadow" style={{ backgroundColor: C.principal }}>
+      <div className="max-w-3xl mx-auto px-4 py-3 flex items-center justify-between text-white">
+        <div className="min-w-0">
+          <div className="font-black uppercase truncate">{vendedor.nombre}</div>
+          <div className="text-xs" style={{ color: '#fed7aa' }}>Vendedor · San-Ras</div>
+        </div>
+        <div className="flex items-center gap-1">
+          <button onClick={() => { setVista('clientes'); setClienteActivo(null); }} className="px-2.5 py-1.5 rounded-md text-xs font-bold" style={vista==='clientes'?{backgroundColor:'white',color:C.oscuro}:{color:'white'}}>Clientes</button>
+          <button onClick={cargarEstadisticas} className="px-2.5 py-1.5 rounded-md text-xs font-bold" style={vista==='estadisticas'?{backgroundColor:'white',color:C.oscuro}:{color:'white'}}>Estadísticas</button>
+          <button onClick={salir} className="px-2.5 py-1.5 rounded-md text-xs font-bold bg-white/20 hover:bg-white/30">Salir</button>
+        </div>
+      </div>
+    </header>
+  );
+
+  // --- VISTA CLIENTES ---
+  if (vista === 'clientes') {
+    return (
+      <div className="min-h-screen" style={{ backgroundColor: C.fondo }}>
+        {Header}
+        <div className="max-w-3xl mx-auto p-4">
+          <h2 className="font-bold mb-3" style={{ color: C.oscuro }}>Mis clientes ({clientes.length})</h2>
+          {cargando ? <p className="text-gray-500">Cargando…</p>
+            : clientes.length === 0 ? <p className="text-gray-500 text-sm">Todavía no tenés clientes asignados. Pedile al administrador que te cargue tu cartera.</p>
+            : (
+              <div className="space-y-2">
+                {clientes.map(c => (
+                  <button key={c.codigo} onClick={() => elegirCliente(c)}
+                    className="w-full flex items-center gap-3 bg-white rounded-lg border p-3 text-left hover:shadow transition-shadow">
+                    <div className="flex-1 min-w-0">
+                      <div className="font-bold text-gray-900 truncate">{c.nombre}</div>
+                      <div className="text-xs text-gray-500">Código {c.codigo} · Lista {c.lista}</div>
+                    </div>
+                    <ChevronRight className="w-5 h-5" style={{ color: C.principal }} />
+                  </button>
+                ))}
+              </div>
+            )}
+        </div>
+      </div>
+    );
+  }
+
+  // --- VISTA ESTADÍSTICAS ---
+  if (vista === 'estadisticas') {
+    return (
+      <div className="min-h-screen" style={{ backgroundColor: C.fondo }}>
+        {Header}
+        <div className="max-w-3xl mx-auto p-4">
+          <h2 className="font-bold mb-3" style={{ color: C.oscuro }}>Mis estadísticas</h2>
+          {!stats ? <p className="text-gray-500">Cargando…</p> : (
+            <>
+              <div className="grid grid-cols-3 gap-2 mb-4">
+                <div className="bg-white rounded-lg border p-3 text-center">
+                  <div className="text-lg font-black" style={{ color: C.oscuro }}>{fmt(stats.totalVendido)}</div>
+                  <div className="text-xs text-gray-500">Vendido</div>
+                </div>
+                <div className="bg-white rounded-lg border p-3 text-center">
+                  <div className="text-lg font-black" style={{ color: C.oscuro }}>{stats.cantPedidos}</div>
+                  <div className="text-xs text-gray-500">Pedidos</div>
+                </div>
+                <div className="bg-white rounded-lg border p-3 text-center">
+                  <div className="text-lg font-black" style={{ color: C.oscuro }}>{stats.totalUnidades}</div>
+                  <div className="text-xs text-gray-500">Unidades</div>
+                </div>
+              </div>
+              <h3 className="text-sm font-bold text-gray-600 mb-2">Lo que más vendiste</h3>
+              {stats.articulos.length === 0 ? <p className="text-sm text-gray-400">Todavía no cargaste pedidos.</p> : (
+                <div className="space-y-1">
+                  {stats.articulos.map((a, i) => (
+                    <div key={i} className="flex items-center gap-2 bg-white rounded border p-2 text-sm">
+                      <span className="flex-1 truncate">{a.descripcion || a.codigo}</span>
+                      <span className="font-bold">{a.cantidad} u</span>
+                      <span className="text-xs text-gray-500 w-20 text-right">{fmt(a.importe)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // --- VISTA PEDIDO (catálogo del cliente, buscador desplegable + descuento) ---
+  return (
+    <div className="min-h-screen" style={{ backgroundColor: C.fondo }}>
+      {Header}
+      <div className="max-w-3xl mx-auto p-4 pb-40">
+        <div className="flex items-center gap-2 mb-3">
+          <button onClick={() => { setVista('clientes'); setClienteActivo(null); }} className="text-sm flex items-center gap-1" style={{ color: C.oscuro }}>
+            <ChevronLeft className="w-4 h-4" /> Volver
+          </button>
+          <div className="flex-1" />
+        </div>
+        <div className="bg-white rounded-lg border p-3 mb-3">
+          <div className="font-black uppercase" style={{ color: C.oscuro }}>{clienteActivo.nombre}</div>
+          <div className="text-xs text-gray-500">Código {clienteActivo.codigo} · Lista {clienteActivo.lista} (precios de este cliente)</div>
+        </div>
+
+        {errorMsg && <div className="mb-3 text-sm text-red-600 bg-red-50 p-2 rounded">{errorMsg}</div>}
+
+        {cargandoCat ? <p className="text-gray-500">Cargando catálogo…</p> : (
+          <>
+            {/* Buscador */}
+            <div className="relative mb-3">
+              <input value={busca} onChange={e => setBusca(e.target.value)} placeholder="🔍 Buscar producto por nombre, marca o código…"
+                className="w-full px-4 py-3 rounded-lg border bg-white" style={{ borderColor: C.claro }} />
+              {busca.trim().length >= 2 && (
+                <div className="border rounded-lg mt-1 max-h-72 overflow-y-auto bg-white shadow">
+                  {filtrados.length === 0 && <p className="text-xs text-gray-400 px-3 py-2">Sin resultados.</p>}
+                  {filtrados.map(p => {
+                    const q = cant(p.codigo);
+                    return (
+                      <div key={p.codigo} className="flex items-center gap-2 px-3 py-2 border-b last:border-0" style={q>0?{backgroundColor:C.fondo}:{}}>
+                        <div className="flex-1 min-w-0">
+                          <div className="text-sm font-bold truncate">{p.descripcion || p.codigo}</div>
+                          <div className="text-xs text-gray-400 truncate">{p.marca} · {p.codigo} · {fmt(precioDe(p))}{p.sinStock ? ' · sin stock' : ''}</div>
+                        </div>
+                        {q > 0 ? (
+                          <div className="flex items-center gap-1 flex-shrink-0">
+                            <button onClick={() => fijarCant(p.codigo, q-1)} className="w-7 h-7 rounded flex items-center justify-center text-white" style={{backgroundColor:C.principal}}><Minus className="w-4 h-4" /></button>
+                            <span className="w-7 text-center font-bold">{q}</span>
+                            <button onClick={() => fijarCant(p.codigo, q+1)} className="w-7 h-7 rounded flex items-center justify-center text-white" style={{backgroundColor:C.principal}}><Plus className="w-4 h-4" /></button>
+                          </div>
+                        ) : (
+                          <button onClick={() => fijarCant(p.codigo, 1)} className="px-3 py-1.5 rounded-lg text-sm font-bold text-white flex-shrink-0" style={{backgroundColor:C.principal}}>Agregar</button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Carrito con descuento por producto */}
+            <h3 className="text-sm font-bold mb-2" style={{ color: C.oscuro }}>Pedido ({enCarrito.length})</h3>
+            {enCarrito.length === 0 ? (
+              <p className="text-sm text-gray-400">Buscá productos arriba y tocá "Agregar".</p>
+            ) : (
+              <div className="space-y-2">
+                {enCarrito.map(p => {
+                  const sub = precioDe(p) * cant(p.codigo) * (1 - desc(p.codigo) / 100);
+                  return (
+                    <div key={p.codigo} className="bg-white rounded-lg border p-2">
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1 min-w-0">
+                          <div className="text-sm font-bold truncate">{p.descripcion || p.codigo}</div>
+                          <div className="text-xs text-gray-400">{fmt(precioDe(p))} c/u</div>
+                        </div>
+                        <button onClick={() => fijarCant(p.codigo, 0)} className="text-gray-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>
+                      </div>
+                      <div className="flex items-center gap-2 mt-2">
+                        <label className="text-xs text-gray-500">Cant.</label>
+                        <input type="number" min="0" value={cant(p.codigo)} onChange={e => fijarCant(p.codigo, e.target.value)}
+                          className="w-14 px-2 py-1 rounded border text-center" style={{ borderColor: C.claro }} />
+                        <label className="text-xs text-gray-500 ml-2">Desc. %</label>
+                        <input type="number" min="0" max="100" value={desc(p.codigo)} onChange={e => fijarDesc(p.codigo, e.target.value)}
+                          className="w-16 px-2 py-1 rounded border text-center" style={{ borderColor: C.claro }} />
+                        <span className="flex-1 text-right text-sm font-bold">{fmt(sub)}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Barra inferior fija: total + enviar */}
+      {enCarrito.length > 0 && (
+        <div className="fixed bottom-0 left-0 right-0 bg-white border-t shadow-lg p-3">
+          <div className="max-w-3xl mx-auto flex items-center gap-3">
+            <div className="flex-1">
+              <div className="text-xs text-gray-500">{totalUnidades} u · {enCarrito.length} art.</div>
+              <div className="font-black text-lg" style={{ color: C.oscuro }}>{fmt(totalPedido)}</div>
+            </div>
+            <button onClick={enviarPedido} disabled={enviando}
+              className="px-5 py-3 rounded-lg font-bold text-white flex items-center gap-2" style={{ backgroundColor: C.principal }}>
+              <Send className="w-5 h-5" /> {enviando ? 'Enviando…' : 'Cargar pedido'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   let esPanel = false;
+  let esVendedor = false;
   try {
-    esPanel = new URLSearchParams(window.location.search).get('panel') === 'adminsanrasdimaria';
+    const params = new URLSearchParams(window.location.search);
+    esPanel = params.get('panel') === 'adminsanrasdimaria';
+    esVendedor = params.get('vendedor') === 'ventassanras';
   } catch (e) { esPanel = false; }
 
   // Aplicar el tema guardado al arrancar (y una sola vez).
@@ -5244,7 +5658,7 @@ export default function App() {
   return (
     <>
       <style>{CSS_MODO_OSCURO}</style>
-      {esPanel ? <PanelAdmin /> : <CatalogoApp />}
+      {esPanel ? <PanelAdmin /> : esVendedor ? <PanelVendedor /> : <CatalogoApp />}
     </>
   );
 }
